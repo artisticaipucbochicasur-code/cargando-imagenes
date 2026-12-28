@@ -1,0 +1,220 @@
+<!doctype html>
+<html lang="es">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Control de cámara</title>
+<link rel="manifest" href="manifest.webmanifest">
+<link rel="icon" href="icon-192.png">
+<meta name="theme-color" content="#101c2e">
+<style>
+:root{color-scheme:dark;--bg:#101c2e;--panel:#192a43;--ink:#eef3fa;--soft:#9bacc4;--line:#304766;--gold:#ffbd3d;--ok:#3ecf8e}
+*{box-sizing:border-box}
+body{margin:0;padding:14px;background:var(--bg);color:var(--ink);font:15px/1.4 "Segoe UI",system-ui,sans-serif}
+.app{max-width:1000px;margin:auto;min-height:calc(100dvh - 28px);display:grid;gap:12px;grid-template-columns:1.25fr 1fr;grid-template-rows:auto 1fr auto}
+header,footer{grid-column:1/-1;display:flex;gap:12px;align-items:center;flex-wrap:wrap}
+h1{font-size:22px;margin:0;flex:1}
+h2{font-size:15px;margin:0 0 10px}
+section{background:var(--panel);border-radius:16px;padding:16px}
+.col{display:flex;flex-direction:column;gap:12px}
+.grande{display:flex;flex-direction:column;justify-content:space-between;gap:14px}
+#estado{color:var(--soft)}
+#estado::before{content:"";display:inline-block;width:10px;height:10px;border-radius:50%;background:#e8604a;margin-right:8px}
+#estado.on::before{background:var(--ok)}
+button,input[type=text]{font:inherit;color:inherit;background:transparent;border:1px solid var(--line);border-radius:10px;padding:10px 12px}
+button{cursor:pointer;touch-action:none;user-select:none}
+button:hover:enabled{border-color:var(--gold)}
+button:active:enabled,.activo{background:var(--gold)!important;border-color:var(--gold);color:#101c2e}
+button:disabled,input:disabled{opacity:.3;cursor:not-allowed}
+:focus-visible{outline:3px solid var(--gold);outline-offset:2px}
+.principal{background:var(--gold);border-color:var(--gold);color:#101c2e;font-weight:600}
+.cruz{display:grid;grid-template-columns:repeat(3,1fr);gap:10px;flex:1;min-height:200px;max-height:380px}
+.cruz button{font-size:28px}
+.cruz button.txt{font-size:14px}
+input[type=range]{width:100%;accent-color:var(--gold);height:32px;margin:0}
+label{color:var(--soft);font-size:13px}
+.fila{display:flex;gap:8px}
+.fila>*{flex:1;min-width:0}
+.pos{display:grid;grid-template-columns:auto 1fr auto;gap:8px;margin-bottom:8px}
+.pos input{min-width:0;width:100%}
+.switch{display:flex;gap:10px;align-items:center;font-size:15px;color:var(--ink);cursor:pointer}
+.switch input{appearance:none;width:44px;height:24px;border-radius:12px;background:var(--line);position:relative;margin:0;cursor:pointer}
+.switch input::after{content:"";position:absolute;width:18px;height:18px;border-radius:50%;background:#fff;top:3px;left:3px;transition:left .15s}
+.switch input:checked{background:var(--gold)}
+.switch input:checked::after{left:23px}
+footer{color:var(--soft);font-size:13px}
+details{width:100%}
+#log{max-height:100px;overflow:auto;white-space:pre-wrap;font:12px Consolas,monospace}
+@media(max-width:760px){.app{grid-template-columns:1fr;grid-template-rows:none}}
+</style>
+</head>
+<body>
+<div class="app">
+<header><h1>Control de cámara</h1><span id="estado" role="status">Sin conexión</span><button id="conectar" class="principal">Conectar cámara</button></header>
+
+<section class="grande">
+<label class="switch"><input type="checkbox" id="vertical">Movimiento vertical</label>
+<div class="cruz">
+<span></span><button data-m="0,1" data-v aria-label="Subir">▲</button><span></span>
+<button data-m="-1,0" aria-label="Izquierda">◀</button><button id="centroH" class="txt">Centrar horizontal</button><button data-m="1,0" aria-label="Derecha">▶</button>
+<span></span><button data-m="0,-1" data-v aria-label="Bajar">▼</button><button id="centroV" class="txt" data-v>Centrar vertical</button>
+</div>
+<div><label for="pan">Horizontal</label><input type="range" id="pan" min="0" max="63" step="1" style="direction:rtl"></div>
+<div><label for="tilt">Vertical</label><input type="range" id="tilt" min="256" max="767" step="8" data-v></div>
+<div class="fila" role="group" aria-label="Velocidad"><button data-s="0">Lenta</button><button data-s="1">Media</button><button data-s="2">Rápida</button></div>
+</section>
+
+<div class="col">
+<section><h2>Zoom</h2>
+<input type="range" id="zoom" min="0" max="4607" step="128" aria-label="Zoom">
+<div class="fila"><button data-z="-1">Zoom − (Z)</button><button data-z="1">Zoom + (X)</button></div></section>
+<section><h2>Posiciones</h2><div id="posiciones"></div></section>
+</div>
+
+<footer><span>Flechas o WASD: mover. Z y X: zoom. C: centrar. Q y E: velocidad. 1 a 4: posiciones. G y número: guardar.</span>
+<details><summary>Registro de la cámara</summary><div id="log"></div></details></footer>
+</div>
+<script>
+const $=id=>document.getElementById(id), todos=q=>document.querySelectorAll(q);
+const lim=(v,a,b)=>Math.max(a,Math.min(b,v));
+function leerDato(k,d){try{return JSON.parse(localStorage.getItem(k))??d}catch(e){return d}}
+function guardarDato(k,v){try{localStorage.setItem(k,JSON.stringify(v))}catch(e){}}
+let port=null,writer=null,cola=Promise.resolve(),respuesta=null,guardando=false;
+let pan=27,tilt=512,zoom=leerDato('zoom',2048),vel=1;
+const VEL=[{paso:1,tilt:8,pausa:300},{paso:2,tilt:16,pausa:220},{paso:3,tilt:32,pausa:160}];
+const memo=leerDato('posiciones',{});
+
+function log(t){const l=$('log');l.textContent=(l.textContent+t+'\n').slice(-3000);l.scrollTop=l.scrollHeight}
+function estado(t,ok){$('estado').textContent=t;$('estado').classList.toggle('on',ok)}
+
+// Una orden a la vez: la siguiente sale cuando la cámara responde
+function enviar(bytes){
+  if(!writer){estado('Primero conecta la cámara',false);return cola}
+  cola=cola.then(async()=>{
+    const llego=new Promise(ok=>{respuesta=ok;setTimeout(ok,350)});
+    log('TX '+bytes.map(b=>b.toString(16).padStart(2,'0')).join(' '));
+    await writer.write(new Uint8Array(bytes));
+    await llego;
+    await new Promise(r=>setTimeout(r,40));
+  }).catch(e=>log('Error: '+e.message));
+  return cola;
+}
+const eje=(id,v)=>enviar([0x84,0x43,id,v>>8,v&255]);
+const moverPan=()=>enviar([0x84,0x43,4,pan>>2,(pan&3)*64]);
+const moverTilt=()=>$('vertical').checked?eje(5,tilt):cola;
+const moverZoom=()=>{guardarDato('zoom',zoom);return eje(2,zoom)};
+function pintar(){$('pan').value=pan;$('tilt').value=tilt;$('zoom').value=zoom}
+
+function mover(dx,dy){
+  const v=VEL[vel];
+  if(dx){const n=lim(pan-dx*v.paso,0,63);if(n!==pan){pan=n;moverPan()}}
+  if(dy&&$('vertical').checked){const n=lim(tilt+dy*v.tilt,256,767);if(n!==tilt){tilt=n;moverTilt()}}
+  pintar();
+}
+const activas=new Map();
+function iniciar(id,dx,dy){
+  if(activas.has(id))return;
+  const a={};activas.set(id,a);mover(dx,dy);
+  const repetir=async()=>{
+    await cola;
+    if(activas.get(id)!==a)return;
+    mover(dx,dy);await cola;
+    if(activas.get(id)===a)a.t=setTimeout(repetir,VEL[vel].pausa);
+  };
+  a.t=setTimeout(repetir,400);
+}
+function parar(id){const a=activas.get(id);if(a){clearTimeout(a.t);activas.delete(id)}}
+const pararTodo=()=>[...activas.keys()].forEach(parar);
+function cambiarZoom(d){zoom=lim(zoom+d*256,0,4607);moverZoom();pintar()}
+function centrarH(){pan=27;moverPan();pintar()}
+function centrarV(){if($('vertical').checked){tilt=512;moverTilt();pintar()}}
+function ponerVel(n){vel=lim(n,0,2);todos('[data-s]').forEach(b=>b.classList.toggle('activo',+b.dataset.s===vel))}
+function bloquearVertical(){pararTodo();todos('[data-v]').forEach(e=>e.disabled=!$('vertical').checked)}
+
+function ir(n){
+  const m=memo[n];
+  if(!m||!m.p){estado('La posición '+n+' está vacía',!!writer);return}
+  [pan,tilt,zoom]=m.p;moverPan();moverTilt();moverZoom();pintar();
+}
+function guardar(n){
+  memo[n]={...memo[n],p:[pan,tilt,zoom]};guardarDato('posiciones',memo);
+  estado('Posición '+n+' guardada',!!writer);
+}
+for(let n=1;n<=4;n++){
+  const d=document.createElement('div');d.className='pos';
+  d.innerHTML=`<button>Ir ${n}</button><input type="text" maxlength="20" aria-label="Nombre de la posición ${n}" placeholder="Nombre ${n}"><button>Guardar</button>`;
+  const [b,nombre,g]=d.children;
+  nombre.value=memo[n]?.nombre||'';
+  nombre.onchange=()=>{memo[n]={...memo[n],nombre:nombre.value};guardarDato('posiciones',memo)};
+  b.onclick=()=>ir(n);g.onclick=()=>guardar(n);
+  $('posiciones').append(d);
+}
+
+async function abrir(p){
+  try{
+    await p.open({baudRate:9600,dataBits:8,parity:'even',stopBits:1});
+    port=p;writer=p.writable.getWriter();
+    estado('Conectada',true);$('conectar').textContent='Desconectar';
+    leer(p);
+    // Inicializa y centra el horizontal para que pantalla y cámara coincidan
+    await enviar([0x81,0x40]);pan=27;await moverPan();await moverZoom();pintar();
+  }catch(e){estado('No se pudo abrir el puerto. Cierra otros programas que lo usen.',false);log(e.message)}
+}
+let lector=null;
+async function leer(p){
+  lector=p.readable.getReader();
+  try{for(;;){const{value,done}=await lector.read();if(done)break;
+    log('RX '+[...value].map(b=>b.toString(16).padStart(2,'0')).join(' '));respuesta?.()}}
+  catch(e){log(e.message)}
+  finally{lector.releaseLock()}
+}
+async function cerrar(){
+  pararTodo();await cola;
+  const p=port,w=writer;port=writer=null;
+  try{await lector.cancel();w.releaseLock();await p.close()}catch(e){log(e.message)}
+  estado('Sin conexión',false);$('conectar').textContent='Conectar cámara';
+}
+$('conectar').onclick=async()=>{
+  if(!navigator.serial){estado('Abre la aplicación en Chrome o Edge de computador',false);return}
+  if(port)return cerrar();
+  try{await abrir(await navigator.serial.requestPort())}catch(e){log(e.message)}
+};
+navigator.serial?.addEventListener('disconnect',()=>{if(port)cerrar()});
+
+todos('[data-m]').forEach((b,i)=>{
+  const d=b.dataset.m.split(',').map(Number),id='b'+i;
+  b.onpointerdown=e=>{if(e.button)return;b.setPointerCapture(e.pointerId);iniciar(id,...d)};
+  b.onpointerup=b.onpointercancel=b.onlostpointercapture=()=>parar(id);
+  b.onclick=e=>{if(e.detail===0)mover(...d)};
+});
+todos('[data-s]').forEach(b=>b.onclick=()=>ponerVel(+b.dataset.s));
+todos('[data-z]').forEach(b=>b.onclick=()=>cambiarZoom(+b.dataset.z));
+$('centroH').onclick=centrarH;$('centroV').onclick=centrarV;
+$('vertical').onchange=bloquearVertical;
+$('pan').onchange=e=>{pan=+e.target.value;moverPan()};
+$('tilt').onchange=e=>{tilt=+e.target.value;moverTilt()};
+$('zoom').onchange=e=>{zoom=+e.target.value;moverZoom()};
+
+const TECLAS={ArrowUp:[0,1],KeyW:[0,1],ArrowDown:[0,-1],KeyS:[0,-1],ArrowLeft:[-1,0],KeyA:[-1,0],ArrowRight:[1,0],KeyD:[1,0]};
+addEventListener('keydown',e=>{
+  if(e.ctrlKey||e.altKey||e.metaKey||e.target.type==='text')return;
+  const num=/^(?:Digit|Numpad)([1-4])$/.exec(e.code),c=e.code;
+  if(TECLAS[c]){e.preventDefault();iniciar(c,...TECLAS[c]);return}
+  if(e.repeat)return;
+  if(num){e.preventDefault();(guardando?guardar:ir)(num[1]);guardando=false;return}
+  guardando=c==='KeyG';
+  if(guardando)estado('Pulsa 1 a 4 para guardar',!!writer);
+  else if(c==='KeyZ')cambiarZoom(-1);
+  else if(c==='KeyX')cambiarZoom(1);
+  else if(c==='KeyC'){centrarH();centrarV()}
+  else if(c==='KeyQ')ponerVel(vel-1);
+  else if(c==='KeyE')ponerVel(vel+1);
+});
+addEventListener('keyup',e=>parar(e.code));
+addEventListener('blur',pararTodo);
+
+ponerVel(1);pintar();bloquearVertical();
+if('serviceWorker' in navigator)navigator.serviceWorker.register('sw.js').catch(()=>{});
+</script>
+</body>
+</html>
